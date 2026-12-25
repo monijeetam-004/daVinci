@@ -173,12 +173,50 @@ fn validWindowPage(result: Object) bool {
     return true;
 }
 
+pub const PaneKind = enum { terminal, browser, files, screen, preview };
+
+/// Each kind's restorable state (docs/architecture.md, "Pane kinds"): a
+/// browser has its URL, files and preview a path, possibly on a connected
+/// machine, and a screen its machine and display. A field that belongs to
+/// another kind is rejected so a request can't carry state the daemon would
+/// silently drop.
 fn validNewPane(value: Value) bool {
     if (value != .object) return false;
     const object = value.object;
-    if (!fields(object, &.{ optional("kind", .pane_kind), optional("cwd", .path), optional("url", .url) })) return false;
-    const browser = if (object.get("kind")) |kind| std.mem.eql(u8, kind.string, "browser") else false;
-    return browser == (object.get("url") != null);
+    if (!fields(object, &.{
+        optional("kind", .pane_kind),
+        optional("cwd", .path),
+        optional("url", .url),
+        optional("path", .absolute_path),
+        optional("host", .host),
+        optional("display", .uint32),
+    })) return false;
+    const kind: PaneKind = if (object.get("kind")) |kind|
+        std.meta.stringToEnum(PaneKind, kind.string).?
+    else
+        .terminal;
+    const has_url = object.get("url") != null;
+    const has_path = object.get("path") != null;
+    const has_host = object.get("host") != null;
+    const has_display = object.get("display") != null;
+    return switch (kind) {
+        .terminal => !has_url and !has_path and !has_host and !has_display,
+        .browser => has_url and !has_path and !has_host and !has_display,
+        .files => !has_url and !has_display,
+        .preview => has_path and !has_url and !has_display,
+        .screen => has_host and !has_url and !has_path,
+    };
+}
+
+/// An SSH destination or saved host name. It reaches `ssh` as one argument,
+/// so a leading `-` would read as an option; spaces and control bytes never
+/// appear in a valid host or user name.
+fn validHost(text: []const u8) bool {
+    if (text.len == 0 or text.len > limits.title_max or text[0] == '-') return false;
+    for (text) |byte| {
+        if (byte <= ' ' or byte == 0x7f) return false;
+    }
+    return true;
 }
 
 fn validViewSize(value: Value) bool {
@@ -220,6 +258,8 @@ const Kind = enum {
     url,
     key_text,
     pane_kind,
+    absolute_path,
+    host,
     close_kind,
     direction,
     read_source,
@@ -286,7 +326,9 @@ fn matches(value: Value, kind: Kind) bool {
         .path => value == .string and validPathText(value.string, limits.path_max),
         .url => value == .string and validPathText(value.string, limits.url_max),
         .key_text => value == .string and value.string.len <= std.math.maxInt(u16),
-        .pane_kind => oneOf(value, &.{ "terminal", "browser" }),
+        .pane_kind => value == .string and std.meta.stringToEnum(PaneKind, value.string) != null,
+        .absolute_path => value == .string and value.string.len != 0 and value.string[0] == '/' and validPathText(value.string, limits.path_max),
+        .host => value == .string and validHost(value.string),
         .close_kind => oneOf(value, &.{ "window", "tab", "pane" }),
         .direction => oneOf(value, &.{ "left", "right", "up", "down" }),
         .read_source => oneOf(value, &.{ "screen", "history" }),

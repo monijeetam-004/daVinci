@@ -935,6 +935,8 @@ pub const Service = struct {
     }
 
     fn createWindow(self: *Service, entry: *Peer, request_id: u64, params: protocol.control.Object) !void {
+        if (newPaneKindPending(params.get("pane")))
+            return self.replyError(entry, request_id, "unsupported", "The daemon does not implement this pane kind yet.");
         const spec = jsonNewPane(params.get("pane")) orelse
             return self.replyError(entry, request_id, "invalid_params", "The new pane is invalid.");
         const title = jsonString(params, "title") orelse "";
@@ -976,6 +978,8 @@ pub const Service = struct {
     fn createTab(self: *Service, entry: *Peer, request_id: u64, params: protocol.control.Object) !void {
         const window_id = jsonId(params, "window_id") orelse
             return self.replyError(entry, request_id, "invalid_params", "The window ID is invalid.");
+        if (newPaneKindPending(params.get("pane")))
+            return self.replyError(entry, request_id, "unsupported", "The daemon does not implement this pane kind yet.");
         const spec = jsonNewPane(params.get("pane")) orelse
             return self.replyError(entry, request_id, "invalid_params", "The new pane is invalid.");
         const title = jsonString(params, "title") orelse "";
@@ -1033,6 +1037,8 @@ pub const Service = struct {
     fn createPane(self: *Service, entry: *Peer, request_id: u64, params: protocol.control.Object) !void {
         const window_id = jsonId(params, "window_id") orelse
             return self.replyError(entry, request_id, "invalid_params", "The window ID is invalid.");
+        if (newPaneKindPending(params.get("pane")))
+            return self.replyError(entry, request_id, "unsupported", "The daemon does not implement this pane kind yet.");
         const spec = jsonNewPane(params.get("pane")) orelse
             return self.replyError(entry, request_id, "invalid_params", "The new pane is invalid.");
         const ids = self.state.id_generator.forRevision(2, self.state.revision);
@@ -1063,6 +1069,8 @@ pub const Service = struct {
             return self.replyError(entry, request_id, "invalid_params", "The pane ID is invalid.");
         const direction = jsonDirection(params.get("direction")) orelse
             return self.replyError(entry, request_id, "invalid_params", "The split direction is invalid.");
+        if (newPaneKindPending(params.get("new_pane")))
+            return self.replyError(entry, request_id, "unsupported", "The daemon does not implement this pane kind yet.");
         const spec = jsonNewPane(params.get("new_pane")) orelse
             return self.replyError(entry, request_id, "invalid_params", "The new pane is invalid.");
         const ids = self.state.id_generator.forRevision(2, self.state.revision);
@@ -1876,6 +1884,20 @@ fn jsonDirection(value: ?std.json.Value) ?model.Direction {
     const actual = value orelse return null;
     if (actual != .string) return null;
     return std.meta.stringToEnum(model.Direction, actual.string);
+}
+
+/// `files`, `screen` and `preview` are valid on the wire (P28.1) before the
+/// model can hold them. Refuse them instead of opening a terminal in their
+/// place; the implementation PR removes this.
+fn newPaneKindPending(value: ?std.json.Value) bool {
+    const actual = value orelse return false;
+    if (actual != .object) return false;
+    const kind = jsonString(actual.object, "kind") orelse return false;
+    const parsed = std.meta.stringToEnum(protocol.control.PaneKind, kind) orelse return false;
+    return switch (parsed) {
+        .terminal, .browser => false,
+        .files, .screen, .preview => true,
+    };
 }
 
 fn jsonNewPane(value: ?std.json.Value) ?model.NewPane {
@@ -3013,6 +3035,14 @@ test "pane.resize updates a live pane without a new stream or snapshot" {
         const browser_resize = try std.fmt.allocPrint(testing.allocator, "{{\"request_id\":7,\"method\":\"pane.resize\",\"params\":{{\"pane_id\":\"{s}\",\"view_size\":{{\"cols\":80,\"rows\":24,\"cell_w\":8,\"cell_h\":16}}}}}}", .{browser_id});
         defer testing.allocator.free(browser_resize);
         const parsed = try callControl(&service, client, &buffer, browser_resize);
+        defer parsed.deinit();
+        try expectResultCode(parsed, "unsupported");
+    }
+    // P28.1: the new kinds are valid requests but not yet daemon panes.
+    {
+        const split_files = try std.fmt.allocPrint(testing.allocator, "{{\"request_id\":8,\"method\":\"pane.split\",\"params\":{{\"pane_id\":\"{s}\",\"direction\":\"right\",\"new_pane\":{{\"kind\":\"files\",\"path\":\"/tmp\"}}}}}}", .{pane_id});
+        defer testing.allocator.free(split_files);
+        const parsed = try callControl(&service, client, &buffer, split_files);
         defer parsed.deinit();
         try expectResultCode(parsed, "unsupported");
     }

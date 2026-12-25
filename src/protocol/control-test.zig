@@ -620,3 +620,60 @@ test "subscription option helper supplies the contract default" {
     try testing.expect(options.screen_only);
     try testing.expect(options.compression);
 }
+
+test "new pane kinds carry only their own restorable state" {
+    const create = "window.create";
+    // Files: a directory on this Mac or a connected machine; both optional.
+    try expectRequest(create, "{\"pane\":{\"kind\":\"files\"}}", true);
+    try expectRequest(create, "{\"pane\":{\"kind\":\"files\",\"path\":\"/Users/sample/src\"}}", true);
+    try expectRequest(create, "{\"pane\":{\"kind\":\"files\",\"path\":\"/srv\",\"host\":\"build@linux.example\"}}", true);
+    try expectRequest(create, "{\"pane\":{\"kind\":\"files\",\"path\":\"relative/dir\"}}", false);
+    try expectRequest(create, "{\"pane\":{\"kind\":\"files\",\"path\":\"\"}}", false);
+    try expectRequest(create, "{\"pane\":{\"kind\":\"files\",\"path\":\"/a\\u0000b\"}}", false);
+    try expectRequest(create, "{\"pane\":{\"kind\":\"files\",\"url\":\"https://example.invalid/\"}}", false);
+    try expectRequest(create, "{\"pane\":{\"kind\":\"files\",\"display\":1}}", false);
+
+    // Preview: a file is required.
+    try expectRequest(create, "{\"pane\":{\"kind\":\"preview\",\"path\":\"/Users/sample/notes.md\"}}", true);
+    try expectRequest(create, "{\"pane\":{\"kind\":\"preview\",\"path\":\"/tmp/a.png\",\"host\":\"mac-mini\"}}", true);
+    try expectRequest(create, "{\"pane\":{\"kind\":\"preview\"}}", false);
+    try expectRequest(create, "{\"pane\":{\"kind\":\"preview\",\"path\":\"/a\",\"display\":0}}", false);
+
+    // Screen: a machine is required, the display is optional.
+    try expectRequest(create, "{\"pane\":{\"kind\":\"screen\",\"host\":\"guest@mac.example\"}}", true);
+    try expectRequest(create, "{\"pane\":{\"kind\":\"screen\",\"host\":\"mac-mini\",\"display\":2}}", true);
+    try expectRequest(create, "{\"pane\":{\"kind\":\"screen\"}}", false);
+    try expectRequest(create, "{\"pane\":{\"kind\":\"screen\",\"host\":\"mac-mini\",\"path\":\"/\"}}", false);
+    try expectRequest(create, "{\"pane\":{\"kind\":\"screen\",\"host\":\"mac-mini\",\"display\":-1}}", false);
+
+    // Hosts are one SSH argument: no option-like, blank, spaced or control text.
+    for ([_][]const u8{ "\"\"", "\"-oProxyCommand=id\"", "\"a b\"", "\"a\\tb\"", "\"a\\u007fb\"", "7" }) |host| {
+        const params = try std.fmt.allocPrint(gpa, "{{\"pane\":{{\"kind\":\"screen\",\"host\":{s}}}}}", .{host});
+        defer gpa.free(params);
+        try expectRequest(create, params, false);
+    }
+    var long_host: [limits.title_max + 1]u8 = undefined;
+    @memset(&long_host, 'h');
+    for ([_]struct { len: usize, ok: bool }{ .{ .len = limits.title_max, .ok = true }, .{ .len = limits.title_max + 1, .ok = false } }) |case| {
+        const params = try std.fmt.allocPrint(gpa, "{{\"pane\":{{\"kind\":\"screen\",\"host\":\"{s}\"}}}}", .{long_host[0..case.len]});
+        defer gpa.free(params);
+        try expectRequest(create, params, case.ok);
+    }
+
+    // Terminal and browser panes reject the new fields, and every request
+    // that takes a NewPane applies the same rules.
+    try expectRequest(create, "{\"pane\":{\"path\":\"/tmp\"}}", false);
+    try expectRequest(create, "{\"pane\":{\"kind\":\"terminal\",\"host\":\"mac-mini\"}}", false);
+    try expectRequest(create, "{\"pane\":{\"kind\":\"browser\",\"url\":\"https://example.invalid/\",\"path\":\"/tmp\"}}", false);
+    try expectRequest("pane.split", "{\"pane_id\":" ++ pane_id ++ ",\"direction\":\"right\",\"new_pane\":{\"kind\":\"files\",\"path\":\"/tmp\"}}", true);
+    try expectRequest("pane.split", "{\"pane_id\":" ++ pane_id ++ ",\"direction\":\"right\",\"new_pane\":{\"kind\":\"preview\"}}", false);
+    try expectRequest("tab.create", "{\"window_id\":" ++ pane_id ++ ",\"pane\":{\"kind\":\"screen\",\"host\":\"mac-mini\"}}", true);
+}
+
+test "window pages report every pane kind and nothing else" {
+    inline for (.{ "terminal", "browser", "files", "screen", "preview" }) |kind| {
+        try expectResult(.@"window.list", "{\"revision\":0,\"windows\":[{\"window_id\":" ++ pane_id ++ ",\"title\":\"\",\"tabs\":[{\"tab_id\":" ++ pane_id ++ ",\"panes\":[{\"pane_id\":" ++ pane_id ++ ",\"kind\":\"" ++ kind ++ "\"}]}]}]}", true);
+    }
+    try expectResult(.@"window.list", "{\"revision\":0,\"windows\":[{\"window_id\":" ++ pane_id ++ ",\"title\":\"\",\"tabs\":[{\"tab_id\":" ++ pane_id ++ ",\"panes\":[{\"pane_id\":" ++ pane_id ++ ",\"kind\":\"future\"}]}]}]}", false);
+    try testing.expectEqual(@as(usize, 5), @typeInfo(control.PaneKind).@"enum".field_values.len);
+}

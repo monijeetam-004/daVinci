@@ -10,6 +10,7 @@ const Frame = @import("decoder.zig").Frame;
 pub const v0: u32 = 0;
 pub const Method = schema.Method;
 pub const WaitKind = schema.WaitKind;
+pub const PaneKind = schema.PaneKind;
 pub const Object = schema.Object;
 pub const SubscriptionOptions = schema.SubscriptionOptions;
 pub const readSubscriptionOptions = schema.readSubscriptionOptions;
