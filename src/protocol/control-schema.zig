@@ -166,7 +166,7 @@ fn validWindowPage(result: Object) bool {
             if (panes.len == 0 or panes.len > limits.panes_max - pane_count) return false;
             pane_count += panes.len;
             for (panes) |pane| {
-                if (pane != .object or !fields(pane.object, &.{ pane_id, required("kind", .pane_kind) })) return false;
+                if (pane != .object or !fields(pane.object, &.{ pane_id, required("kind", .listed_pane_kind) })) return false;
             }
         }
     }
@@ -206,6 +206,20 @@ fn validNewPane(value: Value) bool {
         .preview => has_path and !has_url and !has_display,
         .screen => has_host and !has_url and !has_path,
     };
+}
+
+pub const listed_pane_kind_max = 32;
+
+/// A kind in a listing. Requests name only kinds this build knows, but a
+/// newer daemon may list kinds an older client has never heard of; the client
+/// must show those as placeholders, never reject the page or treat the pane
+/// as a terminal. So a listing accepts any short lowercase name.
+pub fn validListedPaneKind(text: []const u8) bool {
+    if (text.len == 0 or text.len > listed_pane_kind_max) return false;
+    for (text) |byte| {
+        if (!std.ascii.isLower(byte) and byte != '_') return false;
+    }
+    return true;
 }
 
 /// An SSH destination or saved host name. It reaches `ssh` as one argument,
@@ -258,6 +272,7 @@ const Kind = enum {
     url,
     key_text,
     pane_kind,
+    listed_pane_kind,
     absolute_path,
     host,
     close_kind,
@@ -327,6 +342,7 @@ fn matches(value: Value, kind: Kind) bool {
         .url => value == .string and validPathText(value.string, limits.url_max),
         .key_text => value == .string and value.string.len <= std.math.maxInt(u16),
         .pane_kind => value == .string and std.meta.stringToEnum(PaneKind, value.string) != null,
+        .listed_pane_kind => value == .string and validListedPaneKind(value.string),
         .absolute_path => value == .string and value.string.len != 0 and value.string[0] == '/' and validPathText(value.string, limits.path_max),
         .host => value == .string and validHost(value.string),
         .close_kind => oneOf(value, &.{ "window", "tab", "pane" }),

@@ -670,10 +670,22 @@ test "new pane kinds carry only their own restorable state" {
     try expectRequest("tab.create", "{\"window_id\":" ++ pane_id ++ ",\"pane\":{\"kind\":\"screen\",\"host\":\"mac-mini\"}}", true);
 }
 
-test "window pages report every pane kind and nothing else" {
+test "window pages list known kinds and tolerate kinds this client doesn't know" {
+    const page = "{\"revision\":0,\"windows\":[{\"window_id\":" ++ pane_id ++ ",\"title\":\"\",\"tabs\":[{\"tab_id\":" ++ pane_id ++ ",\"panes\":[{\"pane_id\":" ++ pane_id ++ ",\"kind\":";
     inline for (.{ "terminal", "browser", "files", "screen", "preview" }) |kind| {
-        try expectResult(.@"window.list", "{\"revision\":0,\"windows\":[{\"window_id\":" ++ pane_id ++ ",\"title\":\"\",\"tabs\":[{\"tab_id\":" ++ pane_id ++ ",\"panes\":[{\"pane_id\":" ++ pane_id ++ ",\"kind\":\"" ++ kind ++ "\"}]}]}]}", true);
+        try expectResult(.@"window.list", page ++ "\"" ++ kind ++ "\"}]}]}]}", true);
     }
-    try expectResult(.@"window.list", "{\"revision\":0,\"windows\":[{\"window_id\":" ++ pane_id ++ ",\"title\":\"\",\"tabs\":[{\"tab_id\":" ++ pane_id ++ ",\"panes\":[{\"pane_id\":" ++ pane_id ++ ",\"kind\":\"future\"}]}]}]}", false);
+    // A newer daemon's kind is a placeholder for this client, not an error.
+    try expectResult(.@"window.list", page ++ "\"future\"}]}]}]}", true);
+    try expectResult(.@"window.list", page ++ "\"code_review\"}]}]}]}", true);
+    // Still bounded, lowercase text.
+    try expectResult(.@"window.list", page ++ "\"\"}]}]}]}", false);
+    try expectResult(.@"window.list", page ++ "\"Files\"}]}]}]}", false);
+    try expectResult(.@"window.list", page ++ "\"a-b\"}]}]}]}", false);
+    try expectResult(.@"window.list", page ++ "7}]}]}]}", false);
+    try expectResult(.@"window.list", page ++ "\"abcdefghijklmnopqrstuvwxyzabcdefg\"}]}]}]}", false);
+    try testing.expect(control.validListedPaneKind("abcdefghijklmnopqrstuvwxyzabcdef"));
+    // Requests stay strict: only kinds this build can create.
+    try expectRequest("window.create", "{\"pane\":{\"kind\":\"future\"}}", false);
     try testing.expectEqual(@as(usize, 5), @typeInfo(control.PaneKind).@"enum".field_values.len);
 }
