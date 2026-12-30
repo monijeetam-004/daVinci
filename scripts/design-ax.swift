@@ -975,7 +975,7 @@ func checkSettingsRemoteHosts(
     }
 
     let showsEmpty = waitFor({
-        descendants(settings).contains { elementText($0) == "No Remote Hosts" }
+        descendants(settings).contains { elementText($0) == "No remote hosts" }
     }, seconds: 3)
     guard showsEmpty else {
         report.fail(
