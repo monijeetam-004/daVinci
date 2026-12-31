@@ -187,10 +187,14 @@ In the table, `?` marks an optional field and `[T]` denotes an array of `T`. `id
 | `tab.create` | `{window_id: id, index?: u32, title?: string, pane?: NewPane}` | `{tab_id: id, pane_id: id, revision}` |
 | `tab.close` | `{tab_id: id, expected_revision}` | `{revision}` |
 | `tab.move` | `{tab_id: id, window_id: id, index: u32, expected_revision}` | `{revision}` |
+| `tab.equalize` | `{tab_id: id}` | `{revision}` |
+| `tab.zoom` | `{tab_id: id, zoomed: bool}` | `{revision}` |
 | `pane.create` | `{window_id: id, pane?: NewPane}` | `{tab_id: id, pane_id: id, revision}` |
 | `pane.split` | `{pane_id: id, direction: Direction, new_pane?: NewPane}` | `{pane_id: id, revision}` |
 | `pane.close` | `{pane_id: id, expected_revision}` | `{revision}` |
 | `pane.focus` | `{pane_id: id}` | `{revision}` |
+| `pane.move` | `{pane_id: id, target_pane_id: id, direction: Direction, expected_revision}` | `{revision}` |
+| `pane.swap` | `{pane_id: id, other_pane_id: id, expected_revision}` | `{revision}` |
 | `pane.undo` | `{closed_id?: id}` | `{restored_id: id, kind: CloseKind, revision}` |
 | `pane.resize` | `{pane_id: id, view_size: ViewSize}` | `{}` |
 | `pane.read` | `{pane_id: id, source: ReadSource, limit_bytes?: u32}` | `{text: string, truncated: bool}` |
@@ -225,6 +229,10 @@ In the table, `?` marks an optional field and `[T]` denotes an array of `T`. `id
 - `window.list` lists current windows in model order, tabs in tab order, and panes in first-child-before-second-child split traversal order. This gives ID discovery without encoding the recursive split tree. There are at most 64 windows, 512 tabs and 256 panes per page. Each listed window contains at least one tab, and each listed tab contains at least one pane. The daemon starts at the zero-based `offset` (default 0) and returns as many complete windows as fit in the control payload. At or beyond the end, it returns `windows: []`. It includes `next_offset` only when more windows remain, and its value is `offset` plus the number of windows returned. Each page's revision is the revision read to construct that page. Clients validating a traversal restart at zero if that revision changes between pages.
 - `window.create` creates a window with one tab and pane. `tab.create` inserts at `index` (default append). `pane.create` is the append-only `tab.create` shortcut with the default tab title. `tab.move` uses a zero-based index in the destination after removing the tab from its source and closes the source window if its last tab moved away. `pane.split` returns the new pane's ID.
 - `pane.focus` selects the pane's tab in its window and focuses the pane. It carries no revision precondition because it is not destructive; a success returns the advanced revision.
+- `pane.move` places a pane beside `target_pane_id`, on the `direction` side of it. The target may be in another tab or window. The moved pane keeps its ID, content and process, becomes the focused pane of the target's tab, and that tab is selected in its window. A tab or window left empty closes. Both tabs leave zoom. A move that would exceed the split depth answers `limit_exceeded`.
+- `pane.swap` exchanges the positions of two panes in one tab; panes in different tabs answer `invalid_params`. Focus stays with the pane that had it. For both `pane.move` and `pane.swap`, naming the same pane twice succeeds and leaves the layout and focus unchanged; so does moving a pane to the position it already holds. Both require `expected_revision`: a move can close a tab or window, and a repeated swap undoes the first.
+- `tab.equalize` balances the split ratios within the tab's existing layout. `tab.zoom` with `zoomed: true` fills the tab with its focused pane, and with `false` shows the whole layout again; a tab with one pane is already full size and stays unzoomed. Both name the wanted state, so a repeat leaves the layout unchanged, and like `pane.focus` they carry no revision precondition.
+- A daemon that lacks `pane.move`, `pane.swap`, `tab.equalize` or `tab.zoom` answers `unsupported` or `unknown_method` and changes nothing. A client then keeps the arrangement in its own live layout, as before, and does not report it as saved.
 - `pane.undo` restores the closing record for `closed_id` or the most recent remaining record when omitted. The ID and `kind` in the result identify the restored window, tab or pane. P4.3 defines retention and restoration, including when an original parent is gone.
 - `pane.resize` requests a terminal size subject to the daemon's size policy. `ViewSize` uses 2–2,000 columns and 1–1,000 rows. A zero `cell_w` or `cell_h` means that pixel dimension is unknown.
 - `pane.read` returns bounded plain text from the requested source. When `limit_bytes` is present, it caps the decoded text length. Every response must also fit the encoded control payload limit. Clip on UTF-8 character boundaries and set `truncated` if bytes from the selected source were omitted. A client with the pending parameters can check the result against its request limit.
@@ -238,7 +246,7 @@ In the table, `?` marks an optional field and `[T]` denotes an array of `T`. `id
 
 ### Revisions
 
-The required revision precondition applies to `window.close`, `tab.close`, `tab.move`, `pane.close` and `server.stop`. Before applying one of these requests, the daemon compares `expected_revision` to the current model revision and returns `revision_conflict` on mismatch. Check the revision and execute the operation in the same model-owning turn. A stale request has no effect. The daemon also checks that the target exists and that `server.stop` names the daemon receiving it.
+The required revision precondition applies to `window.close`, `tab.close`, `tab.move`, `pane.close`, `pane.move`, `pane.swap` and `server.stop`. Before applying one of these requests, the daemon compares `expected_revision` to the current model revision and returns `revision_conflict` on mismatch. Check the revision and execute the operation in the same model-owning turn. A stale request has no effect. The daemon also checks that the target exists and that `server.stop` names the daemon receiving it.
 
 Successful model mutations return the revision after the applied action. The model advances once per applied action, even when that action emits no event. Reads return the revision they observed where listed. Terminal input, terminal size and connection subscription operations carry no model revision. On conflict, refresh the model and reconsider the operation before submitting a new request.
 

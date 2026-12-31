@@ -349,12 +349,14 @@ test "response envelope binds the pending request and decodes stable and future 
     try testing.expectEqualStrings("future_code", response.outcome.failure.wire_code);
 }
 
-test "all destructive methods require a full model revision" {
+test "revision-guarded methods require a full model revision" {
     const guarded = [_]struct { []const u8, []const u8 }{
         .{ "window.close", "\"window_id\":" ++ pane_id },
         .{ "tab.close", "\"tab_id\":" ++ pane_id },
         .{ "tab.move", "\"window_id\":" ++ pane_id ++ ",\"tab_id\":" ++ pane_id ++ ",\"index\":0" },
         .{ "pane.close", "\"pane_id\":" ++ pane_id },
+        .{ "pane.move", "\"pane_id\":" ++ pane_id ++ ",\"target_pane_id\":" ++ pane_id ++ ",\"direction\":\"up\"" },
+        .{ "pane.swap", "\"pane_id\":" ++ pane_id ++ ",\"other_pane_id\":" ++ pane_id },
         .{ "server.stop", "\"daemon_id\":" ++ pane_id },
     };
     inline for (guarded) |example| {
@@ -619,4 +621,43 @@ test "subscription option helper supplies the contract default" {
     try testing.expectEqual(@as(u32, 65536), options.initial_window_bytes);
     try testing.expect(options.screen_only);
     try testing.expect(options.compression);
+}
+
+test "pane arrangement methods validate both panes, direction and zoom" {
+    const zero_id = "\"00000000000000000000000000000000\"";
+    const revision = ",\"expected_revision\":7}";
+
+    const move = "{\"pane_id\":" ++ pane_id ++ ",\"target_pane_id\":";
+    inline for (.{ "left", "right", "up", "down" }) |direction| {
+        try expectRequest("pane.move", move ++ pane_id ++ ",\"direction\":\"" ++ direction ++ "\"" ++ revision, true);
+    }
+    inline for (.{ "\"diagonal\"", "\"Left\"", "null", "1" }) |direction| {
+        try expectRequest("pane.move", move ++ pane_id ++ ",\"direction\":" ++ direction ++ revision, false);
+    }
+    try expectRequest("pane.move", move ++ pane_id ++ revision, false);
+    try expectRequest("pane.move", move ++ zero_id ++ ",\"direction\":\"left\"" ++ revision, false);
+    try expectRequest("pane.move", "{\"pane_id\":" ++ pane_id ++ ",\"direction\":\"left\"" ++ revision, false);
+    try expectRequest("pane.move", "{\"target_pane_id\":" ++ pane_id ++ ",\"direction\":\"left\"" ++ revision, false);
+
+    const swap = "{\"pane_id\":" ++ pane_id;
+    try expectRequest("pane.swap", swap ++ ",\"other_pane_id\":" ++ pane_id ++ revision, true);
+    try expectRequest("pane.swap", swap ++ ",\"other_pane_id\":" ++ zero_id ++ revision, false);
+    try expectRequest("pane.swap", swap ++ ",\"other_pane_id\":5" ++ revision, false);
+    try expectRequest("pane.swap", swap ++ revision, false);
+
+    const tab = "{\"tab_id\":" ++ pane_id;
+    try expectRequest("tab.equalize", tab ++ "}", true);
+    try expectRequest("tab.equalize", "{}", false);
+    try expectRequest("tab.zoom", tab ++ ",\"zoomed\":true}", true);
+    try expectRequest("tab.zoom", tab ++ ",\"zoomed\":false}", true);
+    // Zoom names the wanted state, so there is no implicit toggle.
+    try expectRequest("tab.zoom", tab ++ "}", false);
+    try expectRequest("tab.zoom", tab ++ ",\"zoomed\":1}", false);
+    try expectRequest("tab.zoom", tab ++ ",\"zoomed\":\"true\"}", false);
+
+    inline for (.{ control.Method.@"pane.move", .@"pane.swap", .@"tab.equalize", .@"tab.zoom" }) |method| {
+        try expectResult(method, "{\"revision\":8}", true);
+        try expectResult(method, "{}", false);
+        try expectResult(method, "{\"revision\":\"8\"}", false);
+    }
 }
